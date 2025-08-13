@@ -57,10 +57,10 @@ public class KnifeListeners implements Listener {
     );
 
     private final Map<Material, ItemStack> reforgeCostMap = Map.of(
-            Material.WOODEN_SWORD, new ItemStack(Material.COBBLESTONE, 8),
-            Material.STONE_SWORD, new ItemStack(Material.IRON_INGOT, 4),
-            Material.IRON_SWORD, new ItemStack(Material.DIAMOND, 2),
-            Material.DIAMOND_SWORD, new ItemStack(Material.NETHERITE_SCRAP, 2)
+            Material.WOODEN_SWORD, new ItemStack(Material.COAL_BLOCK, 32),
+            Material.STONE_SWORD, new ItemStack(Material.IRON_BLOCK, 64),
+            Material.IRON_SWORD, new ItemStack(Material.DIAMOND, 192),
+            Material.DIAMOND_SWORD, new ItemStack(Material.NETHERITE_SCRAP, 16)
     );
 
     private final Map<Material, String> reforgePermissionMap = Map.of(
@@ -106,6 +106,7 @@ public class KnifeListeners implements Listener {
             ItemStack reforge = new ItemStack(Material.ANVIL);
             ItemMeta rfMeta = reforge.getItemMeta();
             ItemStack reforgeCost = reforgeCostMap.get(mat);
+
             String permission = reforgePermissionMap.getOrDefault(mat, "");
             rfMeta.setDisplayName("§bReforge to " + formatMaterialName(next.name()) +
                     " (Costs: " + reforgeCost.getAmount() + "× " + formatMaterialName(reforgeCost.getType().name()) + ")");
@@ -158,9 +159,9 @@ public class KnifeListeners implements Listener {
     }
 
     private int calculateSharpnessCost(int currentLevel) {
-        if (currentLevel == 0) return 3;
-        if (currentLevel < 5) return 3 + (currentLevel * 2);
-        return 3 + (currentLevel * 5);
+        if (currentLevel == 0) return 12;
+        if (currentLevel < 5) return 12 + (currentLevel * 2);
+        return 12 + (currentLevel * 8);
     }
 
     private String formatMaterialName(String materialName) {
@@ -247,6 +248,7 @@ public class KnifeListeners implements Listener {
                 Material curMat = sword.getType();
                 Material next = nextTierMap.get(curMat);
                 ItemStack cost = reforgeCostMap.get(curMat);
+
                 String perm = reforgePermissionMap.getOrDefault(curMat, "");
 
                 if (next == null || cost == null) {
@@ -390,7 +392,8 @@ public class KnifeListeners implements Listener {
         for (int i = 0; i < player.getInventory().getSize() && remaining > 0; i++) {
             ItemStack it = player.getInventory().getItem(i);
             if (it == null || it.getType() != material || CompressedItems.isCompressedItem(it)) continue;
-
+            if (it.getItemMeta() == null || !it.getItemMeta().hasDisplayName()) continue;
+            if (it.getItemMeta().getDisplayName().contains("SUPER")) return;
             int take = Math.min(remaining, it.getAmount());
             remaining -= take;
             if (it.getAmount() == take) player.getInventory().setItem(i, null);
@@ -401,7 +404,8 @@ public class KnifeListeners implements Listener {
         for (int i = 0; i < player.getInventory().getSize() && remaining > 0; i++) {
             ItemStack it = player.getInventory().getItem(i);
             if (it == null || it.getType() != material || !CompressedItems.isCompressedItem(it)) continue;
-
+            if (it.getItemMeta() == null || !it.getItemMeta().hasDisplayName()) continue;
+            if (it.getItemMeta().getDisplayName().contains("SUPER")) return;
             final int worth = 64;
             int maxProvide = it.getAmount() * worth;
             int toProvide = Math.min(remaining, maxProvide);
