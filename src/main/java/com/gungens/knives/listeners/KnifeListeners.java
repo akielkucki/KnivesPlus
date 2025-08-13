@@ -3,6 +3,7 @@ package com.gungens.knives.listeners;
 import com.gungens.knives.config.CompressedItems;
 import com.gungens.knives.libs.Register;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
@@ -17,10 +18,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 @Register
 public class KnifeListeners implements Listener {
@@ -28,6 +26,19 @@ public class KnifeListeners implements Listener {
     private static final String TITLE = "§6Weapons Bench";
     private static final int SHARPNESS_CAP = 10;
     private static final int SPECIAL_ENCHANT_CAP = 2;
+
+    // === CONFIG (edit these to your custom item display names) ===
+    private static final String NAME_SHARPEN = cc("&1Planetary Gem");
+    private static final String NAME_FIRE    = cc("&6Blaze Powder");
+    private static final String NAME_KNOCK   = cc("&aSlimeball");
+
+    // Fallback materials if no name-matching items are found
+    private static final Material FALLBACK_SHARPEN_MAT = Material.LAPIS_LAZULI;
+    private static final Material FALLBACK_FIRE_MAT    = Material.BLAZE_POWDER;
+    private static final Material FALLBACK_KNOCK_MAT   = Material.SLIME_BALL;
+
+    private static String cc(String s){ return ChatColor.translateAlternateColorCodes('&', s); }
+    private static String plain(String s){ return ChatColor.stripColor(s == null ? "" : s); }
 
     private final Map<Material, Material> ingredientMap = Map.of(
             Material.WOODEN_SWORD, Material.COAL,
@@ -59,11 +70,6 @@ public class KnifeListeners implements Listener {
             Material.DIAMOND_SWORD, "area.2.access"
     );
 
-    private final Map<Enchantment, Material> specialEnchantMaterials = Map.of(
-            Enchantment.FIRE_ASPECT, Material.BLAZE_POWDER,
-            Enchantment.KNOCKBACK, Material.SLIME_BALL
-    );
-
     @EventHandler(ignoreCancelled = true)
     public void onAnvilRightClick(PlayerInteractEvent e) {
         if (e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
@@ -72,12 +78,10 @@ public class KnifeListeners implements Listener {
 
         Player p = e.getPlayer();
         ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null) return;
         Material mat = hand.getType();
 
-        if (!p.isOp()) {
-            e.setCancelled(true);
-        }
-
+        if (!p.isOp()) e.setCancelled(true);
         if (!ingredientMap.containsKey(mat)) return;
 
         ItemStack original = hand.clone();
@@ -86,66 +90,67 @@ public class KnifeListeners implements Listener {
         Inventory gui = Bukkit.createInventory(null, 27, TITLE);
         gui.setItem(13, original);
 
-        int damage = original.getDurability();
-        int cost = (int) Math.ceil(Math.pow(damage, 1.5) / 2.0);
+        // Repair (material-based)
+        int damage = hand.getDurability(); // fine for simplicity; swap to Damageable if you prefer
+        int repairCost = (int) Math.ceil(Math.pow(damage, 1.5) / 2.0);
         Material costMat = ingredientMap.get(mat);
+        ItemStack repairBtn = CompressedItems.createCompressedItem(costMat, repairCost);
+        ItemMeta rMeta = repairBtn.getItemMeta();
+        rMeta.setDisplayName("§aRepair fully for " + repairCost + "× " + formatMaterialName(costMat.name()));
+        repairBtn.setItemMeta(rMeta);
+        gui.setItem(0, repairBtn);
 
-        ItemStack repair = CompressedItems.createCompressedItem(costMat, cost);
-        ItemMeta rMeta = repair.getItemMeta();
-        rMeta.setDisplayName("§aRepair fully for " + cost + "× " + formatMaterialName(costMat.name()));
-        repair.setItemMeta(rMeta);
-        gui.setItem(0, repair);
-
+        // Reforge (material-based + perm)
         Material next = nextTierMap.get(mat);
         if (next != null) {
             ItemStack reforge = new ItemStack(Material.ANVIL);
             ItemMeta rfMeta = reforge.getItemMeta();
             ItemStack reforgeCost = reforgeCostMap.get(mat);
             String permission = reforgePermissionMap.getOrDefault(mat, "");
-
-            String displayName = "§bReforge to " + formatMaterialName(next.name()) + " (Costs: " + reforgeCost.getAmount() + "× " + formatMaterialName(reforgeCost.getType().name()) + ")";
+            rfMeta.setDisplayName("§bReforge to " + formatMaterialName(next.name()) +
+                    " (Costs: " + reforgeCost.getAmount() + "× " + formatMaterialName(reforgeCost.getType().name()) + ")");
             List<String> lore = new ArrayList<>();
-            if (!permission.isEmpty()) {
-                lore.add("§c§oRequires: " + capitalizeFirst(permission.split("\\.")));
-            }
+            if (!permission.isEmpty()) lore.add("§c§oRequires: " + capitalizeFirst(permission.split("\\.")));
             rfMeta.setLore(lore);
-            rfMeta.setDisplayName(displayName);
             reforge.setItemMeta(rfMeta);
             gui.setItem(8, reforge);
         }
 
         ItemStack sword = gui.getItem(13);
-        int currentSharpness = sword.getEnchantmentLevel(Enchantment.SHARPNESS);
-        if (currentSharpness < SHARPNESS_CAP) {
-            int sharpCost = calculateSharpnessCost(currentSharpness);
-            ItemStack sharpen = CompressedItems.createCompressedItem(Material.FLINT, sharpCost);
-            ItemMeta sMeta = sharpen.getItemMeta();
-            sMeta.setDisplayName("§eSharpen Weapon (Sharpness " + (currentSharpness + 1) + ")");
-            sMeta.setLore(Collections.singletonList("§eCosts: " + sharpCost + "× Flint"));
-            sharpen.setItemMeta(sMeta);
-            gui.setItem(2, sharpen);
+        // Sharpen (name-first, fallback: Lapis)
+        int curSharp = sword.getEnchantmentLevel(Enchantment.SHARPNESS);
+        if (curSharp < SHARPNESS_CAP) {
+            int sharpCost = calculateSharpnessCost(curSharp);
+            ItemStack sharpenBtn = CompressedItems.createCompressedItem(FALLBACK_SHARPEN_MAT, sharpCost);
+            ItemMeta sMeta = sharpenBtn.getItemMeta();
+            sMeta.setDisplayName("§1Sharpen Weapon (Sharpness " + (curSharp + 1) + ")");
+            sMeta.setLore(Collections.singletonList("§eCosts: " + sharpCost + "× " + plain(NAME_SHARPEN)));
+            sharpenBtn.setItemMeta(sMeta);
+            gui.setItem(2, sharpenBtn);
         }
 
-        int currentFireAspect = sword.getEnchantmentLevel(Enchantment.FIRE_ASPECT);
-        if (currentFireAspect < SPECIAL_ENCHANT_CAP) {
-            int fireAspectCost = (currentFireAspect + 1) * 10;
-            ItemStack fireAspectItem = CompressedItems.createCompressedItem(Material.BLAZE_POWDER, fireAspectCost);
-            ItemMeta faMeta = fireAspectItem.getItemMeta();
-            faMeta.setDisplayName("§6Add Fire Aspect " + (currentFireAspect + 1));
-            faMeta.setLore(Collections.singletonList("§6Costs: " + fireAspectCost + "× Blaze Powder"));
-            fireAspectItem.setItemMeta(faMeta);
-            gui.setItem(4, fireAspectItem);
+        // Fire Aspect (name-first, fallback: Blaze Powder)
+        int curFA = sword.getEnchantmentLevel(Enchantment.FIRE_ASPECT);
+        if (curFA < SPECIAL_ENCHANT_CAP) {
+            int fireCost = (curFA + 1) * 10;
+            ItemStack fireBtn = CompressedItems.createCompressedItem(FALLBACK_FIRE_MAT, fireCost);
+            ItemMeta faMeta = fireBtn.getItemMeta();
+            faMeta.setDisplayName("§6Add Fire Aspect " + (curFA + 1));
+            faMeta.setLore(Collections.singletonList("§6Costs: " + fireCost + "× " + plain(NAME_FIRE)));
+            fireBtn.setItemMeta(faMeta);
+            gui.setItem(4, fireBtn);
         }
 
-        int currentKnockback = sword.getEnchantmentLevel(Enchantment.KNOCKBACK);
-        if (currentKnockback < SPECIAL_ENCHANT_CAP) {
-            int knockbackCost = (currentKnockback + 1) * 8;
-            ItemStack knockbackItem = CompressedItems.createCompressedItem(Material.SLIME_BALL, knockbackCost);
-            ItemMeta kbMeta = knockbackItem.getItemMeta();
-            kbMeta.setDisplayName("§aAdd Knockback " + (currentKnockback + 1));
-            kbMeta.setLore(Collections.singletonList("§aCosts: " + knockbackCost + "× Slime Ball"));
-            knockbackItem.setItemMeta(kbMeta);
-            gui.setItem(6, knockbackItem);
+        // Knockback (name-first, fallback: Slime Ball)
+        int curKB = sword.getEnchantmentLevel(Enchantment.KNOCKBACK);
+        if (curKB < SPECIAL_ENCHANT_CAP) {
+            int kbCost = (curKB + 1) * 64;
+            ItemStack kbBtn = CompressedItems.createCompressedItem(FALLBACK_KNOCK_MAT, kbCost);
+            ItemMeta kbMeta = kbBtn.getItemMeta();
+            kbMeta.setDisplayName("§aAdd Knockback " + (curKB + 1));
+            kbMeta.setLore(Collections.singletonList("§aCosts: " + kbCost + "× " + plain(NAME_KNOCK)));
+            kbBtn.setItemMeta(kbMeta);
+            gui.setItem(6, kbBtn);
         }
 
         p.openInventory(gui);
@@ -154,180 +159,226 @@ public class KnifeListeners implements Listener {
 
     private int calculateSharpnessCost(int currentLevel) {
         if (currentLevel == 0) return 3;
-
         if (currentLevel < 5) return 3 + (currentLevel * 2);
-
         return 3 + (currentLevel * 5);
     }
 
     private String formatMaterialName(String materialName) {
         String[] words = materialName.toLowerCase().replace("_", " ").split(" ");
         StringBuilder formattedName = new StringBuilder();
-
-        for (String word : words) {
-            if (word.length() > 0) {
-                formattedName.append(Character.toUpperCase(word.charAt(0)))
-                        .append(word.substring(1))
-                        .append(" ");
-            }
-        }
-
+        for (String w : words) if (!w.isEmpty())
+            formattedName.append(Character.toUpperCase(w.charAt(0))).append(w.substring(1)).append(" ");
         return formattedName.toString().trim();
     }
 
     private String capitalizeFirst(String[] s) {
         StringBuilder b = new StringBuilder();
-        for (String string : s) {
-            b.append(string.substring(0, 1).toUpperCase())
-                    .append(string.substring(1).toLowerCase())
-                    .append(" ");
-        }
-        return b.toString();
+        for (String x : s) b.append(x.substring(0,1).toUpperCase()).append(x.substring(1).toLowerCase()).append(" ");
+        return b.toString().trim();
     }
 
-    @SuppressWarnings("all")
     @EventHandler
     public void onInventoryClick(InventoryClickEvent e) {
-        if (!e.getView().getTitle().equals(TITLE)) return;
+        if (!TITLE.equals(e.getView().getTitle())) return;
         e.setCancelled(true);
+
         int slot = e.getRawSlot();
-        Player p = (Player)e.getWhoClicked();
+        Player p = (Player) e.getWhoClicked();
         Inventory inv = e.getInventory();
         ItemStack sword = inv.getItem(13);
         if (sword == null) return;
 
         switch (slot) {
-            case 0 -> {
-                ItemStack costItem = inv.getItem(0);
-                if (CompressedItems.isCompressedItem(costItem)) {
-                    Material material = costItem.getType();
-                    int requiredAmount = CompressedItems.getRegularAmount(costItem);
+            case 0 -> { // Repair (material-based)
+                ItemStack btn = inv.getItem(0);
+                if (btn == null) return;
+                Material mat = btn.getType();
+                int needed = CompressedItems.isCompressedItem(btn) ? CompressedItems.getRegularAmount(btn) : btn.getAmount();
 
-                    if (hasEnoughMaterials(p, material, requiredAmount)) {
-                        removeMaterials(p, material, requiredAmount);
-                        sword.setDurability((short)0);
-                        p.sendMessage("§aYour weapon has been fully repaired!");
-                    } else {
-                        p.sendMessage("§cYou don't have enough resources for repair!");
-                    }
-                } else if (p.getInventory().containsAtLeast(costItem, costItem.getAmount())) {
-                    p.getInventory().removeItem(costItem);
-                    sword.setDurability((short)0);
+                if (hasEnoughMaterials(p, mat, needed)) {
+                    removeMaterials(p, mat, needed);
+                    sword.setDurability((short) 0);
                     p.sendMessage("§aYour weapon has been fully repaired!");
                 } else {
                     p.sendMessage("§cYou don't have enough resources for repair!");
                 }
                 p.closeInventory();
             }
-            case 2 -> {
-                int currentSharpness = sword.getEnchantmentLevel(Enchantment.SHARPNESS);
-                int sharpCost = calculateSharpnessCost(currentSharpness);
-
-                if (hasEnoughMaterials(p, Material.FLINT, sharpCost)) {
-                    removeMaterials(p, Material.FLINT, sharpCost);
-
+            case 2 -> { // Sharpen (name-first)
+                int cur = sword.getEnchantmentLevel(Enchantment.SHARPNESS);
+                int cost = calculateSharpnessCost(cur);
+                if (consumeByNameOrMaterial(p, NAME_SHARPEN, FALLBACK_SHARPEN_MAT, cost)) {
                     ItemMeta meta = sword.getItemMeta();
-                    meta.addEnchant(Enchantment.SHARPNESS, currentSharpness + 1, true);
+                    meta.addEnchant(Enchantment.SHARPNESS, cur + 1, true);
                     sword.setItemMeta(meta);
-                    p.sendMessage("§aSuccessfully sharpened your weapon to Sharpness " + (currentSharpness + 1) + "!");
+                    p.sendMessage("§aSuccessfully sharpened your weapon to Sharpness " + (cur + 1) + "!");
                 } else {
-                    p.sendMessage("§cYou don't have enough flint for sharpening!");
+                    p.sendMessage("§cYou don't have enough " + plain(NAME_SHARPEN) + "!");
                 }
                 p.closeInventory();
             }
-            case 4 -> {
-                int currentFireAspect = sword.getEnchantmentLevel(Enchantment.FIRE_ASPECT);
-                int fireAspectCost = (currentFireAspect + 1) * 10;
-
-                if (hasEnoughMaterials(p, Material.BLAZE_POWDER, fireAspectCost)) {
-                    removeMaterials(p, Material.BLAZE_POWDER, fireAspectCost);
-
+            case 4 -> { // Fire Aspect (name-first)
+                int cur = sword.getEnchantmentLevel(Enchantment.FIRE_ASPECT);
+                int cost = (cur + 1) * 10;
+                if (consumeByNameOrMaterial(p, NAME_FIRE, FALLBACK_FIRE_MAT, cost)) {
                     ItemMeta meta = sword.getItemMeta();
-                    meta.addEnchant(Enchantment.FIRE_ASPECT, currentFireAspect + 1, true);
+                    meta.addEnchant(Enchantment.FIRE_ASPECT, cur + 1, true);
                     sword.setItemMeta(meta);
-                    p.sendMessage("§aSuccessfully added Fire Aspect " + (currentFireAspect + 1) + " to your weapon!");
+                    p.sendMessage("§aSuccessfully added Fire Aspect " + (cur + 1) + "!");
                 } else {
-                    p.sendMessage("§cYou don't have enough blaze powder!");
+                    p.sendMessage("§cYou don't have enough " + plain(NAME_FIRE) + "!");
                 }
                 p.closeInventory();
             }
-            case 6 -> {
-                int currentKnockback = sword.getEnchantmentLevel(Enchantment.KNOCKBACK);
-                int knockbackCost = (currentKnockback + 1) * 8;
-
-                if (hasEnoughMaterials(p, Material.SLIME_BALL, knockbackCost)) {
-                    removeMaterials(p, Material.SLIME_BALL, knockbackCost);
-
+            case 6 -> { // Knockback (name-first)
+                int cur = sword.getEnchantmentLevel(Enchantment.KNOCKBACK);
+                int cost = (cur + 1) * 8;
+                if (consumeByNameOrMaterial(p, NAME_KNOCK, FALLBACK_KNOCK_MAT, cost)) {
                     ItemMeta meta = sword.getItemMeta();
-                    meta.addEnchant(Enchantment.KNOCKBACK, currentKnockback + 1, true);
+                    meta.addEnchant(Enchantment.KNOCKBACK, cur + 1, true);
                     sword.setItemMeta(meta);
-                    p.sendMessage("§aSuccessfully added Knockback " + (currentKnockback + 1) + " to your weapon!");
+                    p.sendMessage("§aSuccessfully added Knockback " + (cur + 1) + "!");
                 } else {
-                    p.sendMessage("§cYou don't have enough slime balls!");
+                    p.sendMessage("§cYou don't have enough " + plain(NAME_KNOCK) + "!");
                 }
                 p.closeInventory();
             }
-            case 8 -> {
-                Material mat = sword.getType();
-                Material next = nextTierMap.get(mat);
-                ItemStack reforgeCost = reforgeCostMap.get(mat);
-                String permission = reforgePermissionMap.getOrDefault(mat, "");
+            case 8 -> { // Reforge (material-based + perm)
+                Material curMat = sword.getType();
+                Material next = nextTierMap.get(curMat);
+                ItemStack cost = reforgeCostMap.get(curMat);
+                String perm = reforgePermissionMap.getOrDefault(curMat, "");
 
-                if (next != null && reforgeCost != null) {
-                    if (!permission.isEmpty() && !p.hasPermission(permission)) {
-                        p.sendMessage("§cYou don't have the required permission: " + permission);
-                        p.closeInventory();
-                        return;
-                    }
-
-                    if (hasEnoughMaterials(p, reforgeCost.getType(), reforgeCost.getAmount())) {
-                        removeMaterials(p, reforgeCost.getType(), reforgeCost.getAmount());
-
-                        ItemStack newSword = new ItemStack(next, 1);
-                        ItemMeta oldMeta = sword.getItemMeta();
-                        ItemMeta newMeta = newSword.getItemMeta();
-
-                        for (Map.Entry<Enchantment, Integer> entry : sword.getEnchantments().entrySet()) {
-                            newMeta.addEnchant(entry.getKey(), entry.getValue(), true);
-                        }
-
-                        if (oldMeta.hasDisplayName()) {
-                            newMeta.setDisplayName(oldMeta.getDisplayName());
-                        }
-
-                        newSword.setItemMeta(newMeta);
-
-                        inv.setItem(13, newSword);
-
-                        p.sendMessage("§aSuccessfully reforged to " + formatMaterialName(next.name()) + "!");
-                    } else {
-                        p.sendMessage("§cYou don't have enough resources for reforging!");
-                    }
-                } else {
+                if (next == null || cost == null) {
                     p.sendMessage("§cThis weapon cannot be reforged further!");
+                    p.closeInventory();
+                    return;
                 }
+                if (!perm.isEmpty() && !p.hasPermission(perm)) {
+                    p.sendMessage("§cYou don't have the required permission: " + perm);
+                    p.closeInventory();
+                    return;
+                }
+                if (!hasEnoughMaterials(p, cost.getType(), cost.getAmount())) {
+                    p.sendMessage("§cYou don't have enough resources for reforging!");
+                    p.closeInventory();
+                    return;
+                }
+
+                removeMaterials(p, cost.getType(), cost.getAmount());
+                ItemStack newSword = new ItemStack(next, 1);
+                ItemMeta oldMeta = sword.getItemMeta();
+                ItemMeta newMeta = newSword.getItemMeta();
+                sword.getEnchantments().forEach((ench, lvl) -> newMeta.addEnchant(ench, lvl, true));
+                if (oldMeta != null && oldMeta.hasDisplayName()) newMeta.setDisplayName(oldMeta.getDisplayName());
+                newSword.setItemMeta(newMeta);
+                inv.setItem(13, newSword);
+                p.sendMessage("§aSuccessfully reforged to " + formatMaterialName(next.name()) + "!");
                 p.closeInventory();
             }
-            case 13 -> {
-                p.closeInventory();
-            }
+            case 13 -> p.closeInventory();
         }
     }
+
+    // === Inventory consumption helpers ===
+
+    private boolean consumeByNameOrMaterial(Player p, String requiredName, Material fallback, int amount) {
+        // Try by display name first
+        if (hasEnoughByDisplayName(p, requiredName, amount)) {
+            removeByDisplayName(p, requiredName, amount, fallback);
+            return true;
+        }
+        // Fallback by material type
+        if (hasEnoughMaterials(p, fallback, amount)) {
+            removeMaterials(p, fallback, amount);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean hasEnoughByDisplayName(Player p, String displayName, int amount) {
+        int available = 0;
+        String want = plain(displayName);
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (it == null) continue;
+            if (!matchesDisplayName(it, want)) continue;
+
+            available += CompressedItems.isCompressedItem(it)
+                    ? CompressedItems.getRegularAmount(it)
+                    : it.getAmount();
+
+            if (available >= amount) return true;
+        }
+        return false;
+    }
+
+    private void removeByDisplayName(Player p, String displayName, int amount, Material refundAs) {
+        int remaining = amount;
+        String want = plain(displayName);
+
+        // 1) Remove normal named items first
+        for (int i = 0; i < p.getInventory().getSize() && remaining > 0; i++) {
+            ItemStack it = p.getInventory().getItem(i);
+            if (it == null || CompressedItems.isCompressedItem(it)) continue;
+            if (!matchesDisplayName(it, want)) continue;
+
+            int take = Math.min(remaining, it.getAmount());
+            remaining -= take;
+            if (it.getAmount() == take) p.getInventory().setItem(i, null);
+            else it.setAmount(it.getAmount() - take);
+        }
+
+        // 2) Then consume named compressed items (worth 64 each). Refund excess as base material.
+        for (int i = 0; i < p.getInventory().getSize() && remaining > 0; i++) {
+            ItemStack it = p.getInventory().getItem(i);
+            if (it == null || !CompressedItems.isCompressedItem(it)) continue;
+            if (!matchesDisplayName(it, want)) continue;
+
+            final int worth = 64;
+            int maxProvide = it.getAmount() * worth;
+            int toProvide = Math.min(remaining, maxProvide);
+
+            int fullConsume = toProvide / worth;
+            int remainder = toProvide % worth;
+
+            // Consume full compressed
+            if (fullConsume > 0) {
+                if (it.getAmount() > fullConsume) it.setAmount(it.getAmount() - fullConsume);
+                else p.getInventory().setItem(i, null);
+            }
+
+            // Partial compressed item
+            if (remainder > 0) {
+                ItemStack slot = p.getInventory().getItem(i);
+                if (slot != null && slot.getAmount() > 1) slot.setAmount(slot.getAmount() - 1);
+                else p.getInventory().setItem(i, null);
+
+                int refund = worth - remainder; // give back as base material (un-named)
+                if (refund > 0) p.getInventory().addItem(new ItemStack(refundAs, refund));
+            }
+
+            remaining -= toProvide;
+        }
+
+        p.updateInventory();
+    }
+
+    private boolean matchesDisplayName(ItemStack it, String plainWanted) {
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null || !meta.hasDisplayName()) return false;
+        return plain(meta.getDisplayName()).equalsIgnoreCase(plainWanted);
+    }
+
+    // === Material-based (repair/reforge) ===
 
     private boolean hasEnoughMaterials(Player player, Material material, int amount) {
         int available = 0;
         for (ItemStack item : player.getInventory().getContents()) {
-            if (item != null && item.getType() == material) {
-                if (CompressedItems.isCompressedItem(item)) {
-                    available += CompressedItems.getRegularAmount(item);
-                } else {
-                    available += item.getAmount();
-                }
-
-                if (available >= amount) {
-                    return true;
-                }
-            }
+            if (item == null || item.getType() != material) continue;
+            available += CompressedItems.isCompressedItem(item)
+                    ? CompressedItems.getRegularAmount(item)
+                    : item.getAmount();
+            if (available >= amount) return true;
         }
         return false;
     }
@@ -335,51 +386,44 @@ public class KnifeListeners implements Listener {
     private void removeMaterials(Player player, Material material, int amount) {
         int remaining = amount;
 
-        // First, try to use normal items
+        // Normal stacks first
         for (int i = 0; i < player.getInventory().getSize() && remaining > 0; i++) {
-            ItemStack item = player.getInventory().getItem(i);
+            ItemStack it = player.getInventory().getItem(i);
+            if (it == null || it.getType() != material || CompressedItems.isCompressedItem(it)) continue;
 
-            if (item != null && item.getType() == material && !CompressedItems.isCompressedItem(item)) {
-                int itemAmount = item.getAmount();
-
-                if (itemAmount <= remaining) {
-                    remaining -= itemAmount;
-                    player.getInventory().setItem(i, null);
-                } else {
-                    item.setAmount(itemAmount - remaining);
-                    remaining = 0;
-                }
-            }
+            int take = Math.min(remaining, it.getAmount());
+            remaining -= take;
+            if (it.getAmount() == take) player.getInventory().setItem(i, null);
+            else it.setAmount(it.getAmount() - take);
         }
 
-        // If we still need more, use compressed items
-        if (remaining > 0) {
-            for (int i = 0; i < player.getInventory().getSize() && remaining > 0; i++) {
-                ItemStack item = player.getInventory().getItem(i);
+        // Then compressed (worth 64)
+        for (int i = 0; i < player.getInventory().getSize() && remaining > 0; i++) {
+            ItemStack it = player.getInventory().getItem(i);
+            if (it == null || it.getType() != material || !CompressedItems.isCompressedItem(it)) continue;
 
-                if (item != null && item.getType() == material && CompressedItems.isCompressedItem(item)) {
-                    int compressedWorth = 64;
-                    int compressedAmount = item.getAmount();
+            final int worth = 64;
+            int maxProvide = it.getAmount() * worth;
+            int toProvide = Math.min(remaining, maxProvide);
 
-                    int compressedToUse = (remaining + compressedWorth - 1) / compressedWorth; // Ceiling division
-                    compressedToUse = Math.min(compressedToUse, compressedAmount);
+            int fullConsume = toProvide / worth;
+            int remainder = toProvide % worth;
 
-                    int materialsUsed = compressedToUse * compressedWorth;
-                    remaining -= Math.min(materialsUsed, remaining);
-
-                    if (compressedAmount > compressedToUse) {
-                        item.setAmount(compressedAmount - compressedToUse);
-                    } else {
-                        player.getInventory().setItem(i, null);
-                    }
-
-                    // If we used less than a full compressed item's worth, give back the excess
-                    int excess = materialsUsed - Math.min(materialsUsed, amount);
-                    if (excess > 0) {
-                        player.getInventory().addItem(new ItemStack(material, excess));
-                    }
-                }
+            if (fullConsume > 0) {
+                if (it.getAmount() > fullConsume) it.setAmount(it.getAmount() - fullConsume);
+                else player.getInventory().setItem(i, null);
             }
+
+            if (remainder > 0) {
+                ItemStack slot = player.getInventory().getItem(i);
+                if (slot != null && slot.getAmount() > 1) slot.setAmount(slot.getAmount() - 1);
+                else player.getInventory().setItem(i, null);
+
+                int refund = worth - remainder;
+                if (refund > 0) player.getInventory().addItem(new ItemStack(material, refund));
+            }
+
+            remaining -= toProvide;
         }
 
         player.updateInventory();
@@ -387,18 +431,16 @@ public class KnifeListeners implements Listener {
 
     @EventHandler
     public void onInventoryClose(InventoryCloseEvent e) {
-        if (!e.getView().getTitle().equals(TITLE)) return;
-        Player p = (Player)e.getPlayer();
+        if (!TITLE.equals(e.getView().getTitle())) return;
+        Player p = (Player) e.getPlayer();
         Inventory inv = e.getInventory();
         ItemStack sword = inv.getItem(13);
         if (sword == null) return;
 
         ItemStack mainHand = p.getInventory().getItemInMainHand();
-        if (mainHand == null || mainHand.getType() == Material.AIR) {
-            p.getInventory().setItemInMainHand(sword);
-        } else {
-            p.getInventory().addItem(sword);
-        }
+        if (mainHand == null || mainHand.getType() == Material.AIR) p.getInventory().setItemInMainHand(sword);
+        else p.getInventory().addItem(sword);
+
         p.sendMessage("§6Your weapon has been returned to your inventory.");
     }
 }
